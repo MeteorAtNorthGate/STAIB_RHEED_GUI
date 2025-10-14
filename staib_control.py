@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
 	def __init__(self):
 		super().__init__()
 		self.setWindowTitle("Staib Instruments Control Panel")
-		self.setMinimumSize(900, 600)
+		self.setMinimumSize(900, 550)
 		self._is_shutting_down = False
 
 		# --- 新增: 跟踪 GATE_VALVE 的当前电压 ---
@@ -311,7 +311,9 @@ class MainWindow(QMainWindow):
 
 		preset_button_layout = QHBoxLayout()
 		self.idle_button = QPushButton("Idle")
+		self.idle_button.setMinimumSize(80, 30)
 		self.work_button = QPushButton("Work")
+		self.work_button.setMinimumSize(80, 30)
 		self.idle_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		self.work_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		preset_button_layout.addWidget(self.idle_button)
@@ -349,9 +351,9 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.focus_slider, 1, 1)
 		sliders_layout.addWidget(self.def_x_slider, 2, 0)
 		sliders_layout.addWidget(self.def_y_slider, 2, 1)
-		sliders_layout.addWidget(self.beam_rock_slider, 3, 0, 1, 2)
-		# --- 新增: 将 GATE_VALVE 滑块添加到布局中 ---
-		sliders_layout.addWidget(self.gate_valve_slider, 4, 0, 1, 2)
+		# --- 修改: 将 BEAM_ROCKING 和 GATE_VALVE 放在同一行 ---
+		sliders_layout.addWidget(self.beam_rock_slider, 3, 0)
+		sliders_layout.addWidget(self.gate_valve_slider, 3, 1)
 		main_layout.addLayout(sliders_layout)
 		main_layout.addStretch()
 
@@ -531,3 +533,4 @@ if __name__ == "__main__":
 	window = MainWindow()
 	window.show()
 	sys.exit(app.exec())
+
