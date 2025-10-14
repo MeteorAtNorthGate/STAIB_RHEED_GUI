@@ -18,16 +18,16 @@ ENERGY = ctypes.c_char(5)
 DEFLECTION_X = ctypes.c_char(6)
 DEFLECTION_Y = ctypes.c_char(7)
 BEAM_ROCKING = ctypes.c_char(8)
-#n.c.8
 #n.c.9
+#n.c.10
 COMPUTER_CONTROL = ctypes.c_char(11)
-#n.c.11
-#SIGNAL_GROUND = ctypes.c_char(12)
-#CASE_GROUND = ctypes.c_char(13)
-#n.c.14~21
-#CASE_GROUND = ctypes.c_char(22)
-#n.c.23
+#n.c.12
+#SIGNAL_GROUND = ctypes.c_char(13)
+#CASE_GROUND = ctypes.c_char(14)
+#n.c.15~22
+#CASE_GROUND = ctypes.c_char(23)
 #n.c.24
+#n.c.25
 
 ############################################################################################################
 if __name__ == "__main__":
