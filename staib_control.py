@@ -30,8 +30,6 @@ except ImportError:
 		# --- 新增: GATE_VALVE 的默认值 ---
 		GATE_VALVE_IDLE = 0.0
 		GATE_VALVE_WORK = 10.0
-		GATE_VALVE_CAL = 0.0
-
 
 	config = DummyConfig()
 
