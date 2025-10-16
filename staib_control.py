@@ -28,8 +28,8 @@ except ImportError:
 		ENERGY_RAMP = 0.03
 		FILAMENT_RAMP = 0.1
 		# --- 新增: GATE_VALVE 的默认值 ---
-		GATE_VALVE_IDLE = 0.0
-		GATE_VALVE_WORK = 10.0
+		GATE_VALVE_IDLE = 10.0
+		GATE_VALVE_WORK = 0.0
 
 	config = DummyConfig()
 
@@ -289,7 +289,7 @@ class MainWindow(QMainWindow):
 		self._is_shutting_down = False
 
 		# --- 新增: 跟踪 GATE_VALVE 的当前电压 ---
-		self._gate_valve_current_v = 0.0
+		self._gate_valve_current_v = 10.0
 
 		self.controller = HardwareController()
 		self.ramping_manager = RampingManager(self.controller, self)
@@ -303,7 +303,7 @@ class MainWindow(QMainWindow):
 		top_layout.setContentsMargins(10, 10, 10, 10)
 		top_layout.setSpacing(10)
 
-		self.comp_ctrl = ToggleControl("COMPUTER CONTROL")
+		self.comp_ctrl = ToggleControl("电脑控制开关")
 		self.comp_ctrl.stateChanged.connect(self.safe_toggle_computer_control)
 		top_layout.addWidget(self.comp_ctrl, 0, 0)
 
@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
 		preset_button_layout.addWidget(self.work_button)
 		top_layout.addLayout(preset_button_layout, 0, 1, Qt.AlignmentFlag.AlignCenter)
 
-		self.beam_blank = ToggleControl("BEAM BLANKING")
+		self.beam_blank = ToggleControl("电子束开关")
 		self.beam_blank.stateChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_BLANKING, float(v)))
 		top_layout.addWidget(self.beam_blank, 0, 2)
@@ -333,15 +333,15 @@ class MainWindow(QMainWindow):
 		sliders_layout.setSpacing(20)
 		sliders_layout.setContentsMargins(10, 10, 10, 10)
 
-		self.energy_slider = VoltageSlider("ENERGY", 0.0, 10.0)
-		self.filament_slider = VoltageSlider("FILAMENT", 0.0, 10.0)
+		self.energy_slider = VoltageSlider("ENERGY(电压)", 0.0, 10.0)
+		self.filament_slider = VoltageSlider("FILAMENT(电流)", 0.0, 10.0)
 		self.grid_slider = VoltageSlider("GRID", 0.0, 10.0)
 		self.focus_slider = VoltageSlider("FOCUS", 0.0, 10.0)
 		self.def_x_slider = VoltageSlider("DEFLECTION X", -10.0, 10.0)
 		self.def_y_slider = VoltageSlider("DEFLECTION Y", -10.0, 10.0)
 		self.beam_rock_slider = VoltageSlider("BEAM ROCKING", -10.0, 10.0)
 		# --- 新增: GATE_VALVE 滑块 ---
-		self.gate_valve_slider = VoltageSlider("GATE_VALVE", 0.0, 10.0)
+		self.gate_valve_slider = VoltageSlider("插板阀（10V是关，0V是开）", 0.0, 10.0)
 
 		sliders_layout.addWidget(self.energy_slider, 0, 0)
 		sliders_layout.addWidget(self.filament_slider, 0, 1)
@@ -415,7 +415,7 @@ class MainWindow(QMainWindow):
 		self.def_y_slider.set_voltage(getattr(config, 'Y_CAL', 0.0))
 		self.beam_rock_slider.set_voltage(getattr(config, 'BEAM_ROCK', 0.0))
 		# --- 新增: 初始化 GATE_VALVE ---
-		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_CAL', 0.0))
+		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_IDLE', 10.0))
 
 		self.ramping_manager.set_initial_state(self.controller.ENERGY, getattr(config, 'ENERGY_IDLE', 0.0),
 											   getattr(config, 'ENERGY_RAMP', 0.1))
@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
 		self.energy_slider.set_voltage(getattr(config, 'ENERGY_IDLE', 0.0))
 		self.filament_slider.set_voltage(getattr(config, 'FILAMENT_IDLE', 0.0))
 		# --- 新增: 将 GATE_VALVE 设置为 Idle ---
-		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_IDLE', 0.0))
+		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_IDLE', 10.0))
 
 	def set_work_state(self):
 		"""将 ENERGY, FILAMENT 和 GATE_VALVE ramp到 WORK 状态。"""
@@ -437,7 +437,7 @@ class MainWindow(QMainWindow):
 		self.energy_slider.set_voltage(getattr(config, 'ENERGY_WORK', 0.0))
 		self.filament_slider.set_voltage(getattr(config, 'FILAMENT_WORK', 0.0))
 		# --- 新增: 将 GATE_VALVE 设置为 Work ---
-		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_WORK', 10.0))
+		self.gate_valve_slider.set_voltage(getattr(config, 'GATE_VALVE_WORK', 0.0))
 
 	def open_device_and_show_status(self):
 		"""尝试打开设备并显示结果。"""
@@ -453,7 +453,7 @@ class MainWindow(QMainWindow):
 		# --- 修改: 检查 GATE_VALVE 是否也处于 Idle 状态 ---
 		is_e_f_idle = math.isclose(current_e, getattr(config, 'ENERGY_IDLE', 0.0)) and \
 					  math.isclose(current_f, getattr(config, 'FILAMENT_IDLE', 0.0))
-		is_g_idle = math.isclose(self._gate_valve_current_v, getattr(config, 'GATE_VALVE_IDLE', 0.0))
+		is_g_idle = math.isclose(self._gate_valve_current_v, getattr(config, 'GATE_VALVE_IDLE', 10.0))
 
 		if is_e_f_idle and is_g_idle:
 			print("系统已处于 Idle 状态，立即切换 Computer Control。")
@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
 		# --- 修改: 检查 GATE_VALVE 是否也处于 Idle 状态 ---
 		is_e_f_idle = math.isclose(current_e, getattr(config, 'ENERGY_IDLE', 0.0)) and \
 					  math.isclose(current_f, getattr(config, 'FILAMENT_IDLE', 0.0))
-		is_g_idle = math.isclose(self._gate_valve_current_v, getattr(config, 'GATE_VALVE_IDLE', 0.0))
+		is_g_idle = math.isclose(self._gate_valve_current_v, getattr(config, 'GATE_VALVE_IDLE', 10.0))
 		is_idle = is_e_f_idle and is_g_idle
 
 		delay_ms = 0
