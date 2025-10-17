@@ -172,27 +172,27 @@ class PLCController:
 	def read_valve_state(self) -> int:
 		"""读取阀门状态 (地址 40001)。"""
 		if self.dummy_mode or not self.device_open:
-			state = 1  # 虚拟模式下假装阀门已关闭
+			state = 0  # 虚拟模式下假装阀门已关闭
 			print(f"dummy_mode: 读取阀门状态 = {state}")
 			return state
 
 		response = self.client.read_holding_registers(address=self.valve_state_addr, count=1, device_id=self.slave_id)
 		if not response.isError():
 			value = response.registers[0]
-			print(f"成功读取地址 40001 的值: {value}")
+			#print(f"成功读取地址 40001 的值: {value}")
 			return value
 		else:
 			print(f"读取地址 40001 失败: {response}")
 			return -1
 
 	def write_valve_input(self, value: int):
-		"""写入阀门开度 (地址 40003)。"""
+		"""写入阀门行程 (地址 40003)。"""
 		if not (0 <= value <= 100):
 			print(f"错误: 阀门输入值 {value} 超出范围 (0-100)")
 			return
 
 		if self.dummy_mode or not self.device_open:
-			print(f"dummy_mode: 写入阀门开度 = {value}")
+			print(f"dummy_mode: 写入阀门行程 = {value}")
 			return
 
 		response = self.client.write_register(address=self.valve_input_addr, value=value, device_id=self.slave_id)
@@ -372,11 +372,12 @@ class StateDisplay(QWidget):
 		self.setState(-1)
 
 	def setState(self, state: int):
+		# 更新：0=关闭, 1=打开, 2=中间状态
 		state_map = {
-			0: ("Opening", "#FBC02D"),  # 黄色
-			1: ("Closed", "#4CAF50"),  # 绿色
-			2: ("Closing", "#D32F2F"),  # 红色
-			-1: ("Unknown", "#BDBDBD")  # 灰色
+			0: ("Closed", "#4CAF50"),       # 绿色
+			1: ("Open", "#FBC02D"),         # 黄色
+			2: ("Intermediate", "#D32F2F"), # 红色
+			-1: ("Unknown", "#BDBDBD")      # 灰色
 		}
 		text, color = state_map.get(state, ("Error", "#000000"))
 		self.value_label.setText(f"{state} ({text})")
@@ -444,8 +445,8 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.def_y_slider, 2, 1)
 		sliders_layout.addWidget(self.beam_rock_slider, 3, 0, 1, 2)
 
-		# --- 新增: PLC 阀门控制 ---
-		self.valve_input_slider = ValueSlider("VALVE INPUT", 0, 100, unit="%")
+		# --- PLC 阀门控制 (更新标签) ---
+		self.valve_input_slider = ValueSlider("VALVE POSITION (0=Open, 100=Closed)", 0, 100, unit="")
 		self.valve_state_display = StateDisplay("VALVE STATE")
 		sliders_layout.addWidget(self.valve_input_slider, 4, 0)
 		sliders_layout.addWidget(self.valve_state_display, 4, 1)
@@ -513,9 +514,9 @@ class MainWindow(QMainWindow):
 		self.beam_rock_slider.setValue(config.BEAM_ROCK)
 		self.ramping_manager.set_initial_state(self.controller.ENERGY, config.ENERGY_IDLE, config.ENERGY_RAMP)
 		self.ramping_manager.set_initial_state(self.controller.FILAMENT, config.FILAMENT_IDLE, config.FILAMENT_RAMP)
-		# PLC 通道
-		self.valve_input_slider.setValue(0)
-		self.plc_controller.write_valve_input(0)
+		# PLC 通道 (更新：启动时关闭阀门)
+		self.valve_input_slider.setValue(100)
+		self.plc_controller.write_valve_input(100)
 		# 启动后读取一次阀门状态
 		initial_state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(initial_state)
@@ -525,13 +526,13 @@ class MainWindow(QMainWindow):
 		print("设置状态为: Idle")
 		self.energy_slider.setValue(config.ENERGY_IDLE)
 		self.filament_slider.setValue(config.FILAMENT_IDLE)
-		self.valve_input_slider.setValue(0)  # IDLE时关闭阀门
+		self.valve_input_slider.setValue(100)  # IDLE时关闭阀门 (值为100)
 
 	def set_work_state(self):
 		print("设置状态为: Work")
 		self.energy_slider.setValue(config.ENERGY_WORK)
 		self.filament_slider.setValue(config.FILAMENT_WORK)
-		self.valve_input_slider.setValue(100)  # WORK时打开阀门
+		self.valve_input_slider.setValue(0)  # WORK时打开阀门 (值为0)
 
 	def on_valve_input_changed(self, value: float):
 		self.plc_controller.write_valve_input(int(value))
@@ -551,7 +552,7 @@ class MainWindow(QMainWindow):
 			print("阀门状态读取完成 (15次)。")
 			return
 
-		print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
+		#print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
 		state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(state)
 		self.valve_read_counter += 1
@@ -565,20 +566,20 @@ class MainWindow(QMainWindow):
 
 	def initiate_safe_shutdown(self, on_complete):
 		"""
-		启动一个安全关闭序列: 1. 关闭阀门 -> 2. 执行回调函数 (例如关闭模拟通道)。
+		启动一个安全关闭序列: 1. 关闭阀门 -> 2. 执行后续回调。
 		"""
 		self.on_shutdown_complete_callback = on_complete
 
 		current_valve_state = self.plc_controller.read_valve_state()
-		# 假设状态1是完全关闭
-		if current_valve_state == 1:
+		# 更新：状态0是完全关闭
+		if current_valve_state == 0:
 			print("阀门已经关闭，直接继续。")
 			if self.on_shutdown_complete_callback:
 				self.on_shutdown_complete_callback()
 			return
 
 		print("安全关闭: 正在关闭阀门，请稍候...")
-		self.plc_controller.write_valve_input(0)
+		self.plc_controller.write_valve_input(100) # 更新：写入100来关闭
 		self.shutdown_poll_timer.start(500)  # 每0.5秒检查一次状态
 
 	def check_shutdown_progress(self):
@@ -586,15 +587,15 @@ class MainWindow(QMainWindow):
 		print("正在检查阀门状态...")
 		state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(state)
-		# 假设状态1是完全关闭
-		if state == 1:
+		# 更新：状态0是完全关闭
+		if state == 0:
 			self.shutdown_poll_timer.stop()
 			print("阀门已确认关闭。")
 			if self.on_shutdown_complete_callback:
 				self.on_shutdown_complete_callback()
 
-	def perform_analog_shutdown(self):
-		"""执行模拟通道的关闭程序。"""
+	def _ramp_analog_to_idle_and_continue(self, final_action_callback):
+		"""将模拟通道降至Idle状态，然后执行最终操作。"""
 		current_e = self.ramping_manager._currents.get(self.controller.ENERGY.value, 0.0)
 		current_f = self.ramping_manager._currents.get(self.controller.FILAMENT.value, 0.0)
 		is_idle = math.isclose(current_e, config.ENERGY_IDLE) and math.isclose(current_f, config.FILAMENT_IDLE)
@@ -610,10 +611,20 @@ class MainWindow(QMainWindow):
 			print("系统已处于 Idle 状态。")
 
 		print(f"预计ramp时间: {delay_ms / 1000:.1f} 秒。")
-		QTimer.singleShot(delay_ms, self._perform_final_device_close)
+		QTimer.singleShot(delay_ms, final_action_callback)
 
-	def _perform_final_device_close(self):
-		print("Ramp完成。关闭 Computer Control 并退出。")
+	def _final_action_disable_control(self):
+		"""最终操作：仅关闭 Computer Control，不退出程序。"""
+		print("Ramp完成。关闭 Computer Control 以交由手动控制。")
+		self.comp_ctrl.switch.blockSignals(True)
+		self.comp_ctrl.switch.setChecked(False)
+		self.comp_ctrl.switch.blockSignals(False)
+		self.controller.set_voltage(self.controller.COMPUTER_CONTROL, 0.0)
+		# 注意：此处不关闭设备或应用程序
+
+	def _final_action_exit_app(self):
+		"""最终操作：关闭 Computer Control 并完全退出程序。"""
+		print("Ramp完成。关闭所有设备并退出。")
 		self.comp_ctrl.switch.blockSignals(True)
 		self.comp_ctrl.switch.setChecked(False)
 		self.comp_ctrl.switch.blockSignals(False)
@@ -628,9 +639,11 @@ class MainWindow(QMainWindow):
 			self.controller.set_voltage(self.controller.COMPUTER_CONTROL, voltage_value)
 			return
 
-		# 如果是关闭 Computer Control，启动安全关闭序列
+		# 如果是关闭 Computer Control，启动安全关闭序列，但不退出程序
 		print("请求关闭 Computer Control，启动安全关闭流程...")
-		self.initiate_safe_shutdown(on_complete=self.perform_analog_shutdown)
+		self.initiate_safe_shutdown(
+			on_complete=lambda: self._ramp_analog_to_idle_and_continue(self._final_action_disable_control)
+		)
 
 	def closeEvent(self, event):
 		if self._is_shutting_down:
@@ -650,7 +663,10 @@ class MainWindow(QMainWindow):
 		event.ignore()
 		print("关闭请求：Computer Control 处于开启状态。")
 		self._is_shutting_down = True
-		self.initiate_safe_shutdown(on_complete=self.perform_analog_shutdown)
+		# 启动安全关闭序列，并最终退出程序
+		self.initiate_safe_shutdown(
+			on_complete=lambda: self._ramp_analog_to_idle_and_continue(self._final_action_exit_app)
+		)
 
 
 # =============================================================================
@@ -661,3 +677,4 @@ if __name__ == "__main__":
 	window = MainWindow()
 	window.show()
 	sys.exit(app.exec())
+
