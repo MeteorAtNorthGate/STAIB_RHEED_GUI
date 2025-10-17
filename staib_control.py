@@ -179,7 +179,7 @@ class PLCController:
 		response = self.client.read_holding_registers(address=self.valve_state_addr, count=1, device_id=self.slave_id)
 		if not response.isError():
 			value = response.registers[0]
-			#print(f"成功读取地址 40001 的值: {value}")
+			# print(f"成功读取地址 40001 的值: {value}")
 			return value
 		else:
 			print(f"读取地址 40001 失败: {response}")
@@ -393,6 +393,7 @@ class MainWindow(QMainWindow):
 		self.setWindowTitle("Staib Instruments Control Panel")
 		self.setMinimumSize(900, 650)
 		self._is_shutting_down = False
+		self.is_valve_busy = False  # 新增：阀门忙碌状态标志
 
 		self.controller = HardwareController()
 		self.plc_controller = PLCController()
@@ -523,24 +524,34 @@ class MainWindow(QMainWindow):
 		print("初始化完成。")
 
 	def set_idle_state(self):
+		if self.is_valve_busy:
+			print("请等待电机运动完成")
+			return
 		print("设置状态为: Idle")
 		self.energy_slider.setValue(config.ENERGY_IDLE)
 		self.filament_slider.setValue(config.FILAMENT_IDLE)
 		self.valve_input_slider.setValue(100)  # IDLE时关闭阀门 (值为100)
 
 	def set_work_state(self):
+		if self.is_valve_busy:
+			print("请等待电机运动完成")
+			return
 		print("设置状态为: Work")
 		self.energy_slider.setValue(config.ENERGY_WORK)
 		self.filament_slider.setValue(config.FILAMENT_WORK)
 		self.valve_input_slider.setValue(0)  # WORK时打开阀门 (值为0)
 
 	def on_valve_input_changed(self, value: float):
+		if self.is_valve_busy:
+			print("请等待电机运动完成")
+			return
 		self.plc_controller.write_valve_input(int(value))
 		self.valve_read_timer.stop()  # 停止之前的读取序列
 		QTimer.singleShot(1000, self.start_periodic_valve_read)
 
 	def start_periodic_valve_read(self):
 		print("1秒后开始连续读取阀门状态...")
+		self.is_valve_busy = True  # 设置忙碌状态
 		self.valve_read_counter = 0
 		self.valve_read_timer.setInterval(1000)
 		self.perform_periodic_valve_read()  # 立即执行第一次
@@ -549,7 +560,8 @@ class MainWindow(QMainWindow):
 	def perform_periodic_valve_read(self):
 		if self.valve_read_counter >= 15:
 			self.valve_read_timer.stop()
-			print("阀门状态读取完成 (15次)。")
+			self.is_valve_busy = False  # 清除忙碌状态
+			print("阀门状态读取完成 (17秒，阀门正常会在15秒内完成整个行程)。")
 			return
 
 		#print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
