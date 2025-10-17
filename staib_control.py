@@ -10,6 +10,14 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QPainter, QColor, QBrush, QFont, QTextCursor
 
+# 尝试导入 pymodbus 库
+try:
+	from pymodbus.client import ModbusSerialClient
+except ImportError:
+	print("错误: 未找到 pymodbus 库。")
+	print("请通过 'pip install pymodbus' 命令安装。")
+	sys.exit(1)
+
 # 尝试导入用户定义的配置文件
 try:
 	import config
@@ -27,12 +35,20 @@ except ImportError:
 		BEAM_ROCK = -0.56
 		ENERGY_RAMP = 0.03
 		FILAMENT_RAMP = 0.1
+		# Fallback PLC config
+		PLC_COM_PORT = 'COM3'
+		PLC_SLAVE_ID = 1
+		PLC_BAUD_RATE = 9600
+		PLC_DATA_BITS = 8
+		PLC_PARITY = 'N'
+		PLC_STOP_BITS = 1
+
+
 	config = DummyConfig()
 
 
 # =============================================================================
 # 0. Custom Stream for Logging
-#    - 将 stdout 重定向到 GUI 文本框
 # =============================================================================
 class Stream(QObject):
 	"""自定义流对象，用于将 print 输出重定向到 QTextEdit。"""
@@ -42,21 +58,19 @@ class Stream(QObject):
 		self.newText.emit(str(text))
 
 	def flush(self):
-		pass # 在这个应用中是必需的，但可以留空
+		pass
 
 
 # =============================================================================
-# 1. Hardware Controller Class
-#    - 管理与 USB3000.dll 的所有交互
+# 1. Hardware Controller Classes
 # =============================================================================
 class HardwareController:
-	"""处理 DLL 加载和向硬件发送命令。"""
+	"""处理与 USB3000.dll 的所有交互。"""
 
 	def __init__(self):
 		self.dll = None
 		self.device_open = False
 		self.dummy_mode = False
-
 		# --- 引脚定义 ---
 		self.DevIndex = c_int(0)
 		self.GRID = c_char(1)
@@ -74,11 +88,10 @@ class HardwareController:
 			print("成功加载 USB3000.dll")
 		except OSError as e:
 			print(f"无法加载 USB3000.dll: {e}")
-			print("--- 将以虚拟模式运行 ---")
+			print("--- USB3000 将以虚拟模式运行 ---")
 			self.dummy_mode = True
 
 	def open_device(self) -> bool:
-		"""打开 USB 设备。如果打开失败则进入虚拟模式。"""
 		if self.dummy_mode:
 			self.device_open = True
 			return True
@@ -95,25 +108,102 @@ class HardwareController:
 		return False
 
 	def close_device(self):
-		"""关闭 USB 设备。"""
 		if self.device_open and not self.dummy_mode and self.dll:
 			self.dll.USB3CloseDevice(self.DevIndex)
 			print("USB3 设备已关闭。")
 		self.device_open = False
 
 	def set_voltage(self, channel: c_char, voltage: float):
-		"""立即设置特定通道的电压。"""
 		if self.dummy_mode:
 			print(f"dummy_mode: 设置通道 {ord(channel.value)} 为 {voltage:.2f} V")
 			return
 		if self.device_open and self.dll:
 			self.dll.SetUSB3AoImmediately(self.DevIndex, channel, c_float(voltage))
-			#print(f"设置通道 {ord(channel.value)} 为 {voltage:.2f} V")
+
+
+class PLCController:
+	"""处理与PLC的所有Modbus RS485通信。"""
+
+	def __init__(self):
+		self.client = None
+		self.device_open = False
+		self.dummy_mode = False
+		self.slave_id = config.PLC_SLAVE_ID
+		self.valve_state_addr = 0  # 对应 40001
+		self.valve_input_addr = 2  # 对应 40003
+
+		try:
+			self.client = ModbusSerialClient(
+				port=config.PLC_COM_PORT,
+				baudrate=config.PLC_BAUD_RATE,
+				bytesize=config.PLC_DATA_BITS,
+				parity=config.PLC_PARITY,
+				stopbits=config.PLC_STOP_BITS,
+				timeout=3
+			)
+		except Exception as e:
+			print(f"初始化 Modbus 客户端失败: {e}")
+			self.dummy_mode = True
+
+	def open_device(self) -> bool:
+		if self.dummy_mode or not self.client:
+			print("--- PLC 将以虚拟模式运行 ---")
+			self.dummy_mode = True
+			self.device_open = True
+			return True
+
+		print(f"准备连接到 {config.PLC_COM_PORT} (PLC从站地址: {self.slave_id})...")
+		if self.client.connect():
+			print("PLC 连接成功！")
+			self.device_open = True
+			return True
+		else:
+			print(f"错误: 无法打开串口 {config.PLC_COM_PORT}。")
+			self.dummy_mode = True
+			self.device_open = False
+			return False
+
+	def close_device(self):
+		if self.device_open and not self.dummy_mode and self.client:
+			self.client.close()
+			print("PLC 连接已关闭。")
+		self.device_open = False
+
+	def read_valve_state(self) -> int:
+		"""读取阀门状态 (地址 40001)。"""
+		if self.dummy_mode or not self.device_open:
+			state = 1  # 虚拟模式下假装阀门已关闭
+			print(f"dummy_mode: 读取阀门状态 = {state}")
+			return state
+
+		response = self.client.read_holding_registers(address=self.valve_state_addr, count=1, device_id=self.slave_id)
+		if not response.isError():
+			value = response.registers[0]
+			print(f"成功读取地址 40001 的值: {value}")
+			return value
+		else:
+			print(f"读取地址 40001 失败: {response}")
+			return -1
+
+	def write_valve_input(self, value: int):
+		"""写入阀门开度 (地址 40003)。"""
+		if not (0 <= value <= 100):
+			print(f"错误: 阀门输入值 {value} 超出范围 (0-100)")
+			return
+
+		if self.dummy_mode or not self.device_open:
+			print(f"dummy_mode: 写入阀门开度 = {value}")
+			return
+
+		response = self.client.write_register(address=self.valve_input_addr, value=value, device_id=self.slave_id)
+		if not response.isError():
+			print(f"成功写入值 {value} 到地址 40003")
+		else:
+			print(f"写入地址 40003 失败: {response}")
 
 
 # =============================================================================
 # 2. Ramping Manager Class
-#    - 处理平滑的电压过渡逻辑
 # =============================================================================
 class RampingManager(QObject):
 	"""管理所有适用通道的电压ramp。"""
@@ -124,9 +214,8 @@ class RampingManager(QObject):
 		self._targets = {}
 		self._currents = {}
 		self._ramps = {}
-
 		self._timer = QTimer(self)
-		self._timer.setInterval(50)  # 每秒更新20次以实现平滑ramp
+		self._timer.setInterval(50)
 		self._timer.timeout.connect(self._update_all_voltages)
 		self._last_update_time = 0
 
@@ -135,21 +224,18 @@ class RampingManager(QObject):
 		self._timer.start()
 
 	def set_initial_state(self, channel: c_char, voltage: float, ramp_rate: float):
-		"""在启动时立即设置通道的初始电压。"""
 		self._targets[channel.value] = voltage
 		self._currents[channel.value] = voltage
 		self._ramps[channel.value] = ramp_rate
 		self.controller.set_voltage(channel, voltage)
 
 	def set_target(self, channel: c_char, voltage: float, ramp_rate: float):
-		"""为通道设置一个新的目标电压以进行ramp。"""
 		if channel.value not in self._currents:
 			self._currents[channel.value] = 0.0
 		self._targets[channel.value] = voltage
 		self._ramps[channel.value] = ramp_rate
 
 	def _update_all_voltages(self):
-		"""由 QTimer 调用以更新所有电压。"""
 		now = time.time()
 		delta_t = now - self._last_update_time
 		self._last_update_time = now
@@ -158,23 +244,18 @@ class RampingManager(QObject):
 		for ch_val, target_v in self._targets.items():
 			current_v = self._currents.get(ch_val, 0.0)
 			if abs(current_v - target_v) < 0.001: continue
-
 			ramp_rate = self._ramps.get(ch_val, 1.0)
 			max_change = ramp_rate * delta_t
-
 			new_v = min(current_v + max_change, target_v) if target_v > current_v else max(current_v - max_change,
 																						   target_v)
-
 			self._currents[ch_val] = new_v
 			self.controller.set_voltage(c_char(ch_val), new_v)
 
 
 # =============================================================================
 # 3. Custom Widget Classes
-#    - 用于滑块和开关的 UI 组件
 # =============================================================================
 class ToggleSwitch(QWidget):
-	"""自定义拨动开关控件。"""
 	stateChanged = Signal(int)
 
 	def __init__(self, parent=None, width=60):
@@ -183,8 +264,7 @@ class ToggleSwitch(QWidget):
 		self._checked = False
 		self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-	def isChecked(self):
-		return self._checked
+	def isChecked(self): return self._checked
 
 	def setChecked(self, checked):
 		if self._checked != checked:
@@ -200,17 +280,15 @@ class ToggleSwitch(QWidget):
 		p = QPainter(self)
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
 		bg = QColor("#4CAF50") if self._checked else QColor("#BDBDBD")
-		handle_color = QColor("#FFFFFF")
 		p.setPen(Qt.PenStyle.NoPen)
 		p.setBrush(QBrush(bg))
 		p.drawRoundedRect(self.rect(), 15, 15)
 		pos = self.width() - 26 if self._checked else 4
-		p.setBrush(QBrush(handle_color))
+		p.setBrush(QBrush(QColor("#FFFFFF")))
 		p.drawEllipse(pos, 4, 22, 22)
 
 
 class ToggleControl(QWidget):
-	"""标签和拨动开关的组合控件。"""
 	stateChanged = Signal(int)
 
 	def __init__(self, name: str, parent=None):
@@ -231,13 +309,13 @@ class ToggleControl(QWidget):
 		layout.addLayout(sw_layout)
 
 
-class VoltageSlider(QWidget):
-	"""包含标签、滑块和数值显示的组合控件。"""
-	voltageChanged = Signal(float)
+class ValueSlider(QWidget):
+	"""通用滑块控件，可自定义范围和单位。"""
+	valueChanged = Signal(float)
 
-	def __init__(self, name: str, min_v: float, max_v: float, parent=None):
+	def __init__(self, name: str, min_v: float, max_v: float, unit: str = "V", parent=None):
 		super().__init__(parent)
-		self.min_v, self.max_v = min_v, max_v
+		self.min_v, self.max_v, self.unit = min_v, max_v, unit
 		self.slider_min, self.slider_max = 0, 1000
 		layout = QGridLayout(self)
 		layout.setContentsMargins(0, 5, 0, 5)
@@ -245,7 +323,7 @@ class VoltageSlider(QWidget):
 		self.name_label.setFont(QFont("Arial", 10, QFont.Weight.Bold))
 		self.slider = QSlider(Qt.Orientation.Horizontal)
 		self.slider.setRange(self.slider_min, self.slider_max)
-		self.value_label = QLabel("0.00 V")
+		self.value_label = QLabel(f"0.00 {self.unit}")
 		self.value_label.setMinimumWidth(60)
 		self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 		layout.addWidget(self.name_label, 0, 0)
@@ -253,50 +331,83 @@ class VoltageSlider(QWidget):
 		layout.addWidget(self.value_label, 1, 1)
 		self.slider.valueChanged.connect(self._on_slider_change)
 
-	def set_voltage(self, voltage: float):
-		"""通过代码设置滑块的电压值并更新UI。"""
+	def setValue(self, value: float):
 		self.slider.blockSignals(True)
-		pos = self.slider_min + ((voltage - self.min_v) / (self.max_v - self.min_v)) * (
-				self.slider_max - self.slider_min)
+		pos = self.slider_min + ((value - self.min_v) / (self.max_v - self.min_v)) * (self.slider_max - self.slider_min)
 		self.slider.setValue(int(pos))
-		self.value_label.setText(f"{voltage:.2f} V")
+		self.value_label.setText(f"{value:.2f} {self.unit}")
 		self.slider.blockSignals(False)
-		self.voltageChanged.emit(voltage)
+		self.valueChanged.emit(value)
 
-	def _on_slider_change(self, value: int):
-		"""当用户手动拖动滑块时调用。"""
-		voltage = self.min_v + (value / self.slider_max) * (self.max_v - self.min_v)
-		self.value_label.setText(f"{voltage:.2f} V")
-		self.voltageChanged.emit(voltage)
+	def _on_slider_change(self, pos: int):
+		value = self.min_v + (pos / self.slider_max) * (self.max_v - self.min_v)
+		self.value_label.setText(f"{value:.2f} {self.unit}")
+		self.valueChanged.emit(value)
+
+
+class StateDisplay(QWidget):
+	"""用于显示PLC状态的控件。"""
+
+	def __init__(self, name: str, parent=None):
+		super().__init__(parent)
+		self.setMinimumHeight(60)
+		layout = QVBoxLayout(self)
+		name_label = QLabel(name)
+		name_label.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+		name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+		val_layout = QHBoxLayout()
+		self.indicator = QWidget()
+		self.indicator.setFixedSize(20, 20)
+		self.value_label = QLabel("N/A")
+		self.value_label.setFont(QFont("Arial", 12, QFont.Weight.Bold))
+
+		val_layout.addStretch()
+		val_layout.addWidget(self.indicator)
+		val_layout.addWidget(self.value_label)
+		val_layout.addStretch()
+
+		layout.addWidget(name_label)
+		layout.addLayout(val_layout)
+		self.setState(-1)
+
+	def setState(self, state: int):
+		state_map = {
+			0: ("Opening", "#FBC02D"),  # 黄色
+			1: ("Closed", "#4CAF50"),  # 绿色
+			2: ("Closing", "#D32F2F"),  # 红色
+			-1: ("Unknown", "#BDBDBD")  # 灰色
+		}
+		text, color = state_map.get(state, ("Error", "#000000"))
+		self.value_label.setText(f"{state} ({text})")
+		self.indicator.setStyleSheet(f"background-color: {color}; border-radius: 10px;")
 
 
 # =============================================================================
 # 4. Main Application Window
-#    - 组装所有控件并将信号连接到控制器
 # =============================================================================
 class MainWindow(QMainWindow):
 	def __init__(self):
 		super().__init__()
 		self.setWindowTitle("Staib Instruments Control Panel")
-		self.setMinimumSize(900, 550)
+		self.setMinimumSize(900, 650)
 		self._is_shutting_down = False
 
 		self.controller = HardwareController()
+		self.plc_controller = PLCController()
 		self.ramping_manager = RampingManager(self.controller, self)
 
 		central_widget = QWidget()
 		self.setCentralWidget(central_widget)
 		main_layout = QVBoxLayout(central_widget)
 
-		# --- 创建顶部布局 (开关和预设按钮) ---
+		# --- 顶部布局 ---
 		top_layout = QGridLayout()
 		top_layout.setContentsMargins(10, 10, 10, 10)
 		top_layout.setSpacing(10)
-
 		self.comp_ctrl = ToggleControl("COMPUTER CONTROL")
 		self.comp_ctrl.stateChanged.connect(self.safe_toggle_computer_control)
 		top_layout.addWidget(self.comp_ctrl, 0, 0)
-
 		preset_button_layout = QHBoxLayout()
 		self.idle_button = QPushButton("Idle")
 		self.work_button = QPushButton("Work")
@@ -305,30 +416,26 @@ class MainWindow(QMainWindow):
 		preset_button_layout.addWidget(self.idle_button)
 		preset_button_layout.addWidget(self.work_button)
 		top_layout.addLayout(preset_button_layout, 0, 1, Qt.AlignmentFlag.AlignCenter)
-
 		self.beam_blank = ToggleControl("BEAM BLANKING")
 		self.beam_blank.stateChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_BLANKING, float(v)))
 		top_layout.addWidget(self.beam_blank, 0, 2)
-
 		top_layout.setColumnStretch(0, 1)
 		top_layout.setColumnStretch(1, 1)
 		top_layout.setColumnStretch(2, 1)
 		main_layout.addLayout(top_layout)
 
-		# --- 创建滑块布局 ---
+		# --- 滑块布局 ---
 		sliders_layout = QGridLayout()
 		sliders_layout.setSpacing(20)
 		sliders_layout.setContentsMargins(10, 10, 10, 10)
-
-		self.energy_slider = VoltageSlider("ENERGY", 0.0, 10.0)
-		self.filament_slider = VoltageSlider("FILAMENT", 0.0, 10.0)
-		self.grid_slider = VoltageSlider("GRID", 0.0, 10.0)
-		self.focus_slider = VoltageSlider("FOCUS", 0.0, 10.0)
-		self.def_x_slider = VoltageSlider("DEFLECTION X", -10.0, 10.0)
-		self.def_y_slider = VoltageSlider("DEFLECTION Y", -10.0, 10.0)
-		self.beam_rock_slider = VoltageSlider("BEAM ROCKING", -10.0, 10.0)
-
+		self.energy_slider = ValueSlider("ENERGY", 0.0, 10.0)
+		self.filament_slider = ValueSlider("FILAMENT", 0.0, 10.0)
+		self.grid_slider = ValueSlider("GRID", 0.0, 10.0)
+		self.focus_slider = ValueSlider("FOCUS", 0.0, 10.0)
+		self.def_x_slider = ValueSlider("DEFLECTION X", -10.0, 10.0)
+		self.def_y_slider = ValueSlider("DEFLECTION Y", -10.0, 10.0)
+		self.beam_rock_slider = ValueSlider("BEAM ROCKING", -10.0, 10.0)
 		sliders_layout.addWidget(self.energy_slider, 0, 0)
 		sliders_layout.addWidget(self.filament_slider, 0, 1)
 		sliders_layout.addWidget(self.grid_slider, 1, 0)
@@ -336,10 +443,17 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.def_x_slider, 2, 0)
 		sliders_layout.addWidget(self.def_y_slider, 2, 1)
 		sliders_layout.addWidget(self.beam_rock_slider, 3, 0, 1, 2)
+
+		# --- 新增: PLC 阀门控制 ---
+		self.valve_input_slider = ValueSlider("VALVE INPUT", 0, 100, unit="%")
+		self.valve_state_display = StateDisplay("VALVE STATE")
+		sliders_layout.addWidget(self.valve_input_slider, 4, 0)
+		sliders_layout.addWidget(self.valve_state_display, 4, 1)
+
 		main_layout.addLayout(sliders_layout)
 		main_layout.addStretch()
 
-		# --- NEW: 创建输出面板 ---
+		# --- 输出面板 ---
 		self.output_panel = QTextEdit()
 		self.output_panel.setReadOnly(True)
 		self.output_panel.setFont(QFont("Courier", 9))
@@ -347,126 +461,140 @@ class MainWindow(QMainWindow):
 		self.output_panel.setFixedHeight(150)
 		main_layout.addWidget(self.output_panel)
 
+		# --- 定时器 ---
+		self.valve_read_timer = QTimer(self)
+		self.valve_read_timer.timeout.connect(self.perform_periodic_valve_read)
+		self.valve_read_counter = 0
+
+		self.shutdown_poll_timer = QTimer(self)
+		self.shutdown_poll_timer.timeout.connect(self.check_shutdown_progress)
+		self.on_shutdown_complete_callback = None
+
 		# --- 连接信号 ---
 		self.idle_button.clicked.connect(self.set_idle_state)
 		self.work_button.clicked.connect(self.set_work_state)
-		self.energy_slider.voltageChanged.connect(
+		self.energy_slider.valueChanged.connect(
 			lambda v: self.ramping_manager.set_target(self.controller.ENERGY, v, config.ENERGY_RAMP))
-		self.filament_slider.voltageChanged.connect(
+		self.filament_slider.valueChanged.connect(
 			lambda v: self.ramping_manager.set_target(self.controller.FILAMENT, v, config.FILAMENT_RAMP))
-		self.grid_slider.voltageChanged.connect(lambda v: self.controller.set_voltage(self.controller.GRID, v))
-		self.focus_slider.voltageChanged.connect(lambda v: self.controller.set_voltage(self.controller.FOCUS, v))
-		self.def_x_slider.voltageChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_X, v))
-		self.def_y_slider.voltageChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_Y, v))
-		self.beam_rock_slider.voltageChanged.connect(
+		self.grid_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.GRID, v))
+		self.focus_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.FOCUS, v))
+		self.def_x_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_X, v))
+		self.def_y_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_Y, v))
+		self.beam_rock_slider.valueChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_ROCKING, v))
+		self.valve_input_slider.valueChanged.connect(self.on_valve_input_changed)
 
 		# --- 初始化 ---
 		self.setup_logging()
-		self.open_device_and_show_status()
+		self.open_devices_and_show_status()
 		self.initialize_states()
 		self.ramping_manager.start()
 
 	def setup_logging(self):
-		"""NEW: 重定向 stdout 到输出面板。"""
 		self._stream = Stream()
 		self._stream.newText.connect(self.on_new_text)
 		sys.stdout = self._stream
-		# 存储原始 stdout 以便在退出时恢复
 		self._original_stdout = sys.__stdout__
 
 	def on_new_text(self, text: str):
-		"""NEW: 将文本附加到输出面板。"""
 		self.output_panel.moveCursor(QTextCursor.MoveOperation.End)
 		self.output_panel.insertPlainText(text)
 
 	def initialize_states(self):
-		"""在启动时立即设置所有通道的初始值。"""
 		print("正在初始化通道状态...")
-		self.energy_slider.set_voltage(config.ENERGY_IDLE)
-		self.filament_slider.set_voltage(config.FILAMENT_IDLE)
-		self.grid_slider.set_voltage(config.GRID_CAL)
-		self.focus_slider.set_voltage(config.FOCUS_CAL)
-		self.def_x_slider.set_voltage(config.X_CAL)
-		self.def_y_slider.set_voltage(config.Y_CAL)
-		self.beam_rock_slider.set_voltage(config.BEAM_ROCK)
-
+		# 模拟通道
+		self.energy_slider.setValue(config.ENERGY_IDLE)
+		self.filament_slider.setValue(config.FILAMENT_IDLE)
+		self.grid_slider.setValue(config.GRID_CAL)
+		self.focus_slider.setValue(config.FOCUS_CAL)
+		self.def_x_slider.setValue(config.X_CAL)
+		self.def_y_slider.setValue(config.Y_CAL)
+		self.beam_rock_slider.setValue(config.BEAM_ROCK)
 		self.ramping_manager.set_initial_state(self.controller.ENERGY, config.ENERGY_IDLE, config.ENERGY_RAMP)
 		self.ramping_manager.set_initial_state(self.controller.FILAMENT, config.FILAMENT_IDLE, config.FILAMENT_RAMP)
+		# PLC 通道
+		self.valve_input_slider.setValue(0)
+		self.plc_controller.write_valve_input(0)
+		# 启动后读取一次阀门状态
+		initial_state = self.plc_controller.read_valve_state()
+		self.valve_state_display.setState(initial_state)
 		print("初始化完成。")
 
 	def set_idle_state(self):
-		"""将 ENERGY 和 FILAMENT ramp到 IDLE 状态。"""
 		print("设置状态为: Idle")
-		self.energy_slider.set_voltage(config.ENERGY_IDLE)
-		self.filament_slider.set_voltage(config.FILAMENT_IDLE)
+		self.energy_slider.setValue(config.ENERGY_IDLE)
+		self.filament_slider.setValue(config.FILAMENT_IDLE)
+		self.valve_input_slider.setValue(0)  # IDLE时关闭阀门
 
 	def set_work_state(self):
-		"""将 ENERGY 和 FILAMENT ramp到 WORK 状态。"""
 		print("设置状态为: Work")
-		self.energy_slider.set_voltage(config.ENERGY_WORK)
-		self.filament_slider.set_voltage(config.FILAMENT_WORK)
+		self.energy_slider.setValue(config.ENERGY_WORK)
+		self.filament_slider.setValue(config.FILAMENT_WORK)
+		self.valve_input_slider.setValue(100)  # WORK时打开阀门
 
-	def open_device_and_show_status(self):
-		"""尝试打开设备并显示结果。"""
+	def on_valve_input_changed(self, value: float):
+		self.plc_controller.write_valve_input(int(value))
+		self.valve_read_timer.stop()  # 停止之前的读取序列
+		QTimer.singleShot(1000, self.start_periodic_valve_read)
+
+	def start_periodic_valve_read(self):
+		print("1秒后开始连续读取阀门状态...")
+		self.valve_read_counter = 0
+		self.valve_read_timer.setInterval(1000)
+		self.perform_periodic_valve_read()  # 立即执行第一次
+		self.valve_read_timer.start()
+
+	def perform_periodic_valve_read(self):
+		if self.valve_read_counter >= 15:
+			self.valve_read_timer.stop()
+			print("阀门状态读取完成 (15次)。")
+			return
+
+		print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
+		state = self.plc_controller.read_valve_state()
+		self.valve_state_display.setState(state)
+		self.valve_read_counter += 1
+
+	def open_devices_and_show_status(self):
 		if not self.controller.open_device():
+			QMessageBox.warning(self, "未能打开设备", "未能连接到采集卡 (USB3000)。\n程序将以虚拟模式运行。")
+		if not self.plc_controller.open_device():
 			QMessageBox.warning(self, "未能打开设备",
-								"未能连接到采集卡\n请检查USB线是否插好\n以及驱动和dll库的设置是否正确")
+								f"未能连接到PLC ({config.PLC_COM_PORT})。\n阀门控制将以虚拟模式运行。")
 
-	def safe_toggle_computer_control(self, voltage_value: float):
-		"""安全地切换 COMPUTER_CONTROL 的状态。"""
-		current_e = self.ramping_manager._currents.get(self.controller.ENERGY.value, 0.0)
-		current_f = self.ramping_manager._currents.get(self.controller.FILAMENT.value, 0.0)
+	def initiate_safe_shutdown(self, on_complete):
+		"""
+		启动一个安全关闭序列: 1. 关闭阀门 -> 2. 执行回调函数 (例如关闭模拟通道)。
+		"""
+		self.on_shutdown_complete_callback = on_complete
 
-		is_idle = math.isclose(current_e, config.ENERGY_IDLE) and math.isclose(current_f, config.FILAMENT_IDLE)
-
-		if is_idle:
-			print("系统已处于 Idle 状态，立即切换 Computer Control。")
-			self.controller.set_voltage(self.controller.COMPUTER_CONTROL, voltage_value)
-		else:
-			print("警告: 系统不处于 Idle 状态。将首先ramp到 Idle...")
-			self.set_idle_state()
-
-			time_e = abs(current_e - config.ENERGY_IDLE) / config.ENERGY_RAMP
-			time_f = abs(current_f - config.FILAMENT_IDLE) / config.FILAMENT_RAMP
-			delay_ms = int(max(time_e, time_f) * 1000) + 100
-
-			print(f"预计ramp时间: {delay_ms / 1000:.1f} 秒。将在之后切换 Computer Control。")
-			QTimer.singleShot(delay_ms,
-							  lambda: self.controller.set_voltage(self.controller.COMPUTER_CONTROL, voltage_value))
-
-	def _perform_final_shutdown(self):
-		"""执行最后的关闭步骤。"""
-		print("ramp完成。关闭 Computer Control 并退出。")
-		self.comp_ctrl.switch.blockSignals(True)
-		self.comp_ctrl.switch.setChecked(False)
-		self.comp_ctrl.switch.blockSignals(False)
-
-		self.controller.set_voltage(self.controller.COMPUTER_CONTROL, 0.0)
-		self.controller.close_device()
-
-		self._is_shutting_down = True
-		self.close()
-
-	def closeEvent(self, event):
-		"""在退出时确保硬件先回到 Idle 状态并关闭。"""
-		# 恢复 stdout
-		sys.stdout = self._original_stdout
-
-		if self._is_shutting_down:
-			print("正在关闭应用程序...")
-			event.accept()
+		current_valve_state = self.plc_controller.read_valve_state()
+		# 假设状态1是完全关闭
+		if current_valve_state == 1:
+			print("阀门已经关闭，直接继续。")
+			if self.on_shutdown_complete_callback:
+				self.on_shutdown_complete_callback()
 			return
 
-		if not self.comp_ctrl.switch.isChecked():
-			print("Computer Control 已关闭。")
-			self.controller.close_device()
-			event.accept()
-			return
+		print("安全关闭: 正在关闭阀门，请稍候...")
+		self.plc_controller.write_valve_input(0)
+		self.shutdown_poll_timer.start(500)  # 每0.5秒检查一次状态
 
-		print("关闭请求：Computer Control 处于开启状态。")
-		event.ignore()
+	def check_shutdown_progress(self):
+		"""由 shutdown_poll_timer 调用的轮询函数。"""
+		print("正在检查阀门状态...")
+		state = self.plc_controller.read_valve_state()
+		self.valve_state_display.setState(state)
+		# 假设状态1是完全关闭
+		if state == 1:
+			self.shutdown_poll_timer.stop()
+			print("阀门已确认关闭。")
+			if self.on_shutdown_complete_callback:
+				self.on_shutdown_complete_callback()
 
+	def perform_analog_shutdown(self):
+		"""执行模拟通道的关闭程序。"""
 		current_e = self.ramping_manager._currents.get(self.controller.ENERGY.value, 0.0)
 		current_f = self.ramping_manager._currents.get(self.controller.FILAMENT.value, 0.0)
 		is_idle = math.isclose(current_e, config.ENERGY_IDLE) and math.isclose(current_f, config.FILAMENT_IDLE)
@@ -481,7 +609,48 @@ class MainWindow(QMainWindow):
 		else:
 			print("系统已处于 Idle 状态。")
 
-		QTimer.singleShot(delay_ms, self._perform_final_shutdown)
+		print(f"预计ramp时间: {delay_ms / 1000:.1f} 秒。")
+		QTimer.singleShot(delay_ms, self._perform_final_device_close)
+
+	def _perform_final_device_close(self):
+		print("Ramp完成。关闭 Computer Control 并退出。")
+		self.comp_ctrl.switch.blockSignals(True)
+		self.comp_ctrl.switch.setChecked(False)
+		self.comp_ctrl.switch.blockSignals(False)
+		self.controller.set_voltage(self.controller.COMPUTER_CONTROL, 0.0)
+		self.controller.close_device()
+		self.plc_controller.close_device()
+		self.close()  # 再次调用 closeEvent，此时 _is_shutting_down 为 True
+
+	def safe_toggle_computer_control(self, voltage_value: float):
+		# 如果是打开 Computer Control，直接执行
+		if voltage_value > 0:
+			self.controller.set_voltage(self.controller.COMPUTER_CONTROL, voltage_value)
+			return
+
+		# 如果是关闭 Computer Control，启动安全关闭序列
+		print("请求关闭 Computer Control，启动安全关闭流程...")
+		self.initiate_safe_shutdown(on_complete=self.perform_analog_shutdown)
+
+	def closeEvent(self, event):
+		if self._is_shutting_down:
+			print("正在关闭应用程序...")
+			sys.stdout = self._original_stdout  # 恢复 stdout
+			event.accept()
+			return
+
+		if not self.comp_ctrl.switch.isChecked():
+			print("Computer Control 已关闭。直接退出。")
+			self.controller.close_device()
+			self.plc_controller.close_device()
+			sys.stdout = self._original_stdout
+			event.accept()
+			return
+
+		event.ignore()
+		print("关闭请求：Computer Control 处于开启状态。")
+		self._is_shutting_down = True
+		self.initiate_safe_shutdown(on_complete=self.perform_analog_shutdown)
 
 
 # =============================================================================

@@ -11,6 +11,7 @@ __pycache__/
 # pyinstaller
 build/
 dist/
+local_packages/
 main_app.spec
 
 #others
