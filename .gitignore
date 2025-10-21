@@ -11,8 +11,8 @@ __pycache__/
 # pyinstaller
 build/
 dist/
-local_packages/
-main_app.spec
+staib_controller.ico
 
 #others
 demo/
+local_packages/

@@ -16,7 +16,7 @@ FILAMENT_RAMP = 0.08
 #XY_RAMP = 1 #不需要了
 
 #RS485 Gate Valve PLC Settings
-PLC_COM_PORT = 'COM11'
+PLC_COM_PORT = 'COM3'
 PLC_SLAVE_ID = 1
 # Communication parameters are fixed based on the PLC
 PLC_BAUD_RATE = 9600
