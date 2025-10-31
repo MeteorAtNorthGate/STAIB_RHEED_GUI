@@ -393,7 +393,7 @@ class MainWindow(QMainWindow):
 		self.setWindowTitle("Staib Instruments Control Panel")
 		self.setMinimumSize(900, 650)
 		self._is_shutting_down = False
-		self.is_valve_busy = False  # 新增：阀门忙碌状态标志
+		self.is_valve_busy = False  # 阀门忙碌状态标志
 
 		self.controller = HardwareController()
 		self.plc_controller = PLCController()
@@ -446,10 +446,11 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.def_y_slider, 2, 1)
 		sliders_layout.addWidget(self.beam_rock_slider, 3, 0, 1, 2)
 
-		# --- PLC 阀门控制 (更新标签) ---
-		self.valve_input_slider = ValueSlider("VALVE POSITION (0=Open, 100=Closed)", 0, 100, unit="")
+		# --- PLC 阀门控制 (已修改) ---
+		# 【修改点】: 将 ValueSlider 替换为 ToggleControl
+		self.valve_control = ToggleControl("VALVE CONTROL")  # 标签可以改成 "VALVE (Open/Closed)"
 		self.valve_state_display = StateDisplay("VALVE STATE")
-		sliders_layout.addWidget(self.valve_input_slider, 4, 0)
+		sliders_layout.addWidget(self.valve_control, 4, 0)  # 将新控件添加到布局
 		sliders_layout.addWidget(self.valve_state_display, 4, 1)
 
 		main_layout.addLayout(sliders_layout)
@@ -485,7 +486,10 @@ class MainWindow(QMainWindow):
 		self.def_y_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_Y, v))
 		self.beam_rock_slider.valueChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_ROCKING, v))
-		self.valve_input_slider.valueChanged.connect(self.on_valve_input_changed)
+
+		# 【修改点】: 连接新的槽函数
+		# self.valve_input_slider.valueChanged.connect(self.on_valve_input_changed) # <- 删除
+		self.valve_control.stateChanged.connect(self.on_valve_toggle_changed)  # <- 新增
 
 		# --- 初始化 ---
 		self.setup_logging()
@@ -515,9 +519,13 @@ class MainWindow(QMainWindow):
 		self.beam_rock_slider.setValue(config.BEAM_ROCK)
 		self.ramping_manager.set_initial_state(self.controller.ENERGY, config.ENERGY_IDLE, config.ENERGY_RAMP)
 		self.ramping_manager.set_initial_state(self.controller.FILAMENT, config.FILAMENT_IDLE, config.FILAMENT_RAMP)
+
 		# PLC 通道 (更新：启动时关闭阀门)
-		self.valve_input_slider.setValue(100)
-		self.plc_controller.write_valve_input(100)
+		# 【修改点】: 设置 ToggleSwitch 的状态为 False (关闭)
+		# self.valve_input_slider.setValue(100) # <- 删除
+		self.valve_control.switch.setChecked(False)  # <- 新增 (False 对应 0V 信号)
+		self.plc_controller.write_valve_input(100)  # (False 对应 100 = Closed)
+
 		# 启动后读取一次阀门状态
 		initial_state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(initial_state)
@@ -530,7 +538,9 @@ class MainWindow(QMainWindow):
 		print("设置状态为: Idle")
 		self.energy_slider.setValue(config.ENERGY_IDLE)
 		self.filament_slider.setValue(config.FILAMENT_IDLE)
-		self.valve_input_slider.setValue(100)  # IDLE时关闭阀门 (值为100)
+		# 【修改点】: 设置 ToggleSwitch 的状态为 False (关闭)
+		# self.valve_input_slider.setValue(100)  # IDLE时关闭阀门 (值为100) # <- 删除
+		self.valve_control.switch.setChecked(False)  # <- 新增
 
 	def set_work_state(self):
 		if self.is_valve_busy:
@@ -539,13 +549,37 @@ class MainWindow(QMainWindow):
 		print("设置状态为: Work")
 		self.energy_slider.setValue(config.ENERGY_WORK)
 		self.filament_slider.setValue(config.FILAMENT_WORK)
-		self.valve_input_slider.setValue(0)  # WORK时打开阀门 (值为0)
+		# 【修改点】: 设置 ToggleSwitch 的状态为 True (打开)
+		# self.valve_input_slider.setValue(0)  # WORK时打开阀门 (值为0) # <- 删除
+		self.valve_control.switch.setChecked(True)  # <- 新增
 
-	def on_valve_input_changed(self, value: float):
+	# 【修改点】: 删除旧的槽函数 on_valve_input_changed
+	# def on_valve_input_changed(self, value: float): ...
+
+	# 【修改点】: 添加新的槽函数 on_valve_toggle_changed
+	def on_valve_toggle_changed(self, voltage_value: float):
+		"""
+		当阀门开关被切换时调用。
+		voltage_value: 0.0 (Off) 或 5.0 (On)
+		"""
 		if self.is_valve_busy:
 			print("请等待电机运动完成")
+			# 改进：防止状态不同步，将开关恢复原状
+			self.valve_control.switch.blockSignals(True)
+			# voltage_value > 0 意味着刚被打开，重置为 False (Off)
+			# voltage_value == 0 意味着刚被关闭，重置为 True (On)
+			self.valve_control.switch.setChecked(voltage_value == 0)
+			self.valve_control.switch.blockSignals(False)
 			return
-		self.plc_controller.write_valve_input(int(value))
+
+		# 映射:
+		# Off (0V) -> 100 (Closed)
+		# On  (5V) -> 0   (Open)
+		plc_value = 100 if voltage_value == 0 else 0
+
+		print(f"设置阀门为: {'Closed (100)' if plc_value == 100 else 'Open (0)'}")
+		self.plc_controller.write_valve_input(plc_value)
+
 		self.valve_read_timer.stop()  # 停止之前的读取序列
 		QTimer.singleShot(1000, self.start_periodic_valve_read)
 
@@ -564,7 +598,7 @@ class MainWindow(QMainWindow):
 			print("阀门状态读取完成 (17秒，阀门正常会在15秒内完成整个行程)。")
 			return
 
-		#print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
+		# print(f"第 {self.valve_read_counter + 1}/15 次读取阀门状态...")
 		state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(state)
 		self.valve_read_counter += 1
@@ -591,7 +625,7 @@ class MainWindow(QMainWindow):
 			return
 
 		print("安全关闭: 正在关闭阀门，请稍候...")
-		self.plc_controller.write_valve_input(100) # 更新：写入100来关闭
+		self.plc_controller.write_valve_input(100)  # 更新：写入100来关闭
 		self.shutdown_poll_timer.start(500)  # 每0.5秒检查一次状态
 
 	def check_shutdown_progress(self):
@@ -632,7 +666,8 @@ class MainWindow(QMainWindow):
 		self.comp_ctrl.switch.setChecked(False)
 		self.comp_ctrl.switch.blockSignals(False)
 		self.controller.set_voltage(self.controller.COMPUTER_CONTROL, 0.0)
-		# 注意：此处不关闭设备或应用程序
+
+	# 注意：此处不关闭设备或应用程序
 
 	def _final_action_exit_app(self):
 		"""最终操作：关闭 Computer Control 并完全退出程序。"""
@@ -679,7 +714,6 @@ class MainWindow(QMainWindow):
 		self.initiate_safe_shutdown(
 			on_complete=lambda: self._ramp_analog_to_idle_and_continue(self._final_action_exit_app)
 		)
-
 
 # =============================================================================
 # 5. Application Entry Point
