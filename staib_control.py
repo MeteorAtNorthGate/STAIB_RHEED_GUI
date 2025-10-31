@@ -391,7 +391,7 @@ class MainWindow(QMainWindow):
 	def __init__(self):
 		super().__init__()
 		self.setWindowTitle("Staib Instruments Control Panel")
-		self.setMinimumSize(900, 650)
+		self.setMinimumSize(1000, 600)
 		self._is_shutting_down = False
 		self.is_valve_busy = False  # 阀门忙碌状态标志
 
@@ -412,7 +412,9 @@ class MainWindow(QMainWindow):
 		top_layout.addWidget(self.comp_ctrl, 0, 0)
 		preset_button_layout = QHBoxLayout()
 		self.idle_button = QPushButton("Idle")
+		self.idle_button.setMinimumWidth(75)
 		self.work_button = QPushButton("Work")
+		self.work_button.setMinimumWidth(75)
 		self.idle_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		self.work_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		preset_button_layout.addWidget(self.idle_button)
@@ -444,14 +446,27 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.focus_slider, 1, 1)
 		sliders_layout.addWidget(self.def_x_slider, 2, 0)
 		sliders_layout.addWidget(self.def_y_slider, 2, 1)
-		sliders_layout.addWidget(self.beam_rock_slider, 3, 0, 1, 2)
 
-		# --- PLC 阀门控制 (已修改) ---
-		# 【修改点】: 将 ValueSlider 替换为 ToggleControl
-		self.valve_control = ToggleControl("VALVE CONTROL")  # 标签可以改成 "VALVE (Open/Closed)"
+		# 【布局修改 1/3】: BEAM_ROCKING 现在只占用 (3, 0)
+		sliders_layout.addWidget(self.beam_rock_slider, 3, 0)
+
+		# --- PLC 阀门控制 (更新布局) ---
+		self.valve_control = ToggleControl("VALVE CONTROL")
 		self.valve_state_display = StateDisplay("VALVE STATE")
-		sliders_layout.addWidget(self.valve_control, 4, 0)  # 将新控件添加到布局
-		sliders_layout.addWidget(self.valve_state_display, 4, 1)
+
+		# 【布局修改 2/3】: 创建一个新容器来水平排列PLC控件
+		plc_container = QWidget()
+		plc_layout = QHBoxLayout(plc_container)
+		plc_layout.setContentsMargins(0, 0, 0, 0)  # 确保紧凑
+		plc_layout.addWidget(self.valve_control)
+		plc_layout.addWidget(self.valve_state_display)
+
+		# 【布局修改 3/3】: 将PLC容器添加到 (3, 1)，即 BEAM_ROCKING 旁边
+		sliders_layout.addWidget(plc_container, 3, 1)
+
+		# (原第4行控件已被移到第3行)
+		# sliders_layout.addWidget(self.valve_input_slider, 4, 0)
+		# sliders_layout.addWidget(self.valve_state_display, 4, 1)
 
 		main_layout.addLayout(sliders_layout)
 		main_layout.addStretch()
@@ -474,6 +489,7 @@ class MainWindow(QMainWindow):
 		self.on_shutdown_complete_callback = None
 
 		# --- 连接信号 ---
+		# (此部分与上一版本完全相同)
 		self.idle_button.clicked.connect(self.set_idle_state)
 		self.work_button.clicked.connect(self.set_work_state)
 		self.energy_slider.valueChanged.connect(
@@ -486,16 +502,19 @@ class MainWindow(QMainWindow):
 		self.def_y_slider.valueChanged.connect(lambda v: self.controller.set_voltage(self.controller.DEFLECTION_Y, v))
 		self.beam_rock_slider.valueChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_ROCKING, v))
-
-		# 【修改点】: 连接新的槽函数
-		# self.valve_input_slider.valueChanged.connect(self.on_valve_input_changed) # <- 删除
-		self.valve_control.stateChanged.connect(self.on_valve_toggle_changed)  # <- 新增
+		self.valve_control.stateChanged.connect(self.on_valve_toggle_changed)
 
 		# --- 初始化 ---
 		self.setup_logging()
 		self.open_devices_and_show_status()
 		self.initialize_states()
 		self.ramping_manager.start()
+
+	#
+	# =========================================================================
+	# (以下所有的方法均与上一版本相同，此处为保持完整性而保留)
+	# =========================================================================
+	#
 
 	def setup_logging(self):
 		self._stream = Stream()
@@ -521,9 +540,7 @@ class MainWindow(QMainWindow):
 		self.ramping_manager.set_initial_state(self.controller.FILAMENT, config.FILAMENT_IDLE, config.FILAMENT_RAMP)
 
 		# PLC 通道 (更新：启动时关闭阀门)
-		# 【修改点】: 设置 ToggleSwitch 的状态为 False (关闭)
-		# self.valve_input_slider.setValue(100) # <- 删除
-		self.valve_control.switch.setChecked(False)  # <- 新增 (False 对应 0V 信号)
+		self.valve_control.switch.setChecked(False)  # (False 对应 0V 信号)
 		self.plc_controller.write_valve_input(100)  # (False 对应 100 = Closed)
 
 		# 启动后读取一次阀门状态
@@ -538,9 +555,7 @@ class MainWindow(QMainWindow):
 		print("设置状态为: Idle")
 		self.energy_slider.setValue(config.ENERGY_IDLE)
 		self.filament_slider.setValue(config.FILAMENT_IDLE)
-		# 【修改点】: 设置 ToggleSwitch 的状态为 False (关闭)
-		# self.valve_input_slider.setValue(100)  # IDLE时关闭阀门 (值为100) # <- 删除
-		self.valve_control.switch.setChecked(False)  # <- 新增
+		self.valve_control.switch.setChecked(False)
 
 	def set_work_state(self):
 		if self.is_valve_busy:
@@ -549,14 +564,8 @@ class MainWindow(QMainWindow):
 		print("设置状态为: Work")
 		self.energy_slider.setValue(config.ENERGY_WORK)
 		self.filament_slider.setValue(config.FILAMENT_WORK)
-		# 【修改点】: 设置 ToggleSwitch 的状态为 True (打开)
-		# self.valve_input_slider.setValue(0)  # WORK时打开阀门 (值为0) # <- 删除
-		self.valve_control.switch.setChecked(True)  # <- 新增
+		self.valve_control.switch.setChecked(True)
 
-	# 【修改点】: 删除旧的槽函数 on_valve_input_changed
-	# def on_valve_input_changed(self, value: float): ...
-
-	# 【修改点】: 添加新的槽函数 on_valve_toggle_changed
 	def on_valve_toggle_changed(self, voltage_value: float):
 		"""
 		当阀门开关被切换时调用。
