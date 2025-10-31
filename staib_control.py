@@ -407,7 +407,7 @@ class MainWindow(QMainWindow):
 		top_layout = QGridLayout()
 		top_layout.setContentsMargins(10, 10, 10, 10)
 		top_layout.setSpacing(10)
-		self.comp_ctrl = ToggleControl("COMPUTER CONTROL")
+		self.comp_ctrl = ToggleControl("手动控制 / 软件控制")
 		self.comp_ctrl.stateChanged.connect(self.safe_toggle_computer_control)
 		top_layout.addWidget(self.comp_ctrl, 0, 0)
 		preset_button_layout = QHBoxLayout()
@@ -420,7 +420,7 @@ class MainWindow(QMainWindow):
 		preset_button_layout.addWidget(self.idle_button)
 		preset_button_layout.addWidget(self.work_button)
 		top_layout.addLayout(preset_button_layout, 0, 1, Qt.AlignmentFlag.AlignCenter)
-		self.beam_blank = ToggleControl("BEAM BLANKING")
+		self.beam_blank = ToggleControl("BEAM BLANKING（遮挡 / 打开）")
 		self.beam_blank.stateChanged.connect(
 			lambda v: self.controller.set_voltage(self.controller.BEAM_BLANKING, float(v)))
 		top_layout.addWidget(self.beam_blank, 0, 2)
@@ -433,8 +433,8 @@ class MainWindow(QMainWindow):
 		sliders_layout = QGridLayout()
 		sliders_layout.setSpacing(20)
 		sliders_layout.setContentsMargins(10, 10, 10, 10)
-		self.energy_slider = ValueSlider("ENERGY", 0.0, 10.0)
-		self.filament_slider = ValueSlider("FILAMENT", 0.0, 10.0)
+		self.energy_slider = ValueSlider("ENERGY（电压）", 0.0, 10.0)
+		self.filament_slider = ValueSlider("FILAMENT（电子束流）", 0.0, 10.0)
 		self.grid_slider = ValueSlider("GRID", 0.0, 10.0)
 		self.focus_slider = ValueSlider("FOCUS", 0.0, 10.0)
 		self.def_x_slider = ValueSlider("DEFLECTION X", -10.0, 10.0)
@@ -451,8 +451,8 @@ class MainWindow(QMainWindow):
 		sliders_layout.addWidget(self.beam_rock_slider, 3, 0)
 
 		# --- PLC 阀门控制 (更新布局) ---
-		self.valve_control = ToggleControl("VALVE CONTROL")
-		self.valve_state_display = StateDisplay("VALVE STATE")
+		self.valve_control = ToggleControl("插板阀（关 / 开）")
+		self.valve_state_display = StateDisplay("插板阀状态")
 
 		# 【布局修改 2/3】: 创建一个新容器来水平排列PLC控件
 		plc_container = QWidget()
