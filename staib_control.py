@@ -3,6 +3,7 @@ import time
 import math
 import configparser
 from ctypes import windll, c_int, c_char, c_float
+from pathlib import Path
 
 from app_config import AppConfig
 
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
 	QLabel, QSlider, QMessageBox, QPushButton, QTextEdit
 )
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
-from PySide6.QtGui import QPainter, QColor, QBrush, QFont, QTextCursor
+from PySide6.QtGui import QPainter, QColor, QBrush, QFont, QTextCursor, QIcon
 
 # 尝试导入 pymodbus 库
 try:
@@ -751,8 +752,15 @@ class MainWindow(QMainWindow):
 # 5. Application Entry Point
 # =============================================================================
 if __name__ == "__main__":
+	if sys.platform == "win32":
+		# 在创建窗口前设置应用标识，供 Windows 任务栏识别和分组。
+		windll.shell32.SetCurrentProcessExplicitAppUserModelID("StaibInstruments.USB3000.ControlPanel")
 	app = QApplication(sys.argv)
+	# PyInstaller 会将运行时资源放在打包后的 __file__ 所在目录。
+	app_icon = QIcon(str(Path(__file__).resolve().with_name("staib_controller.ico")))
+	app.setWindowIcon(app_icon)
 	window = MainWindow()
+	window.setWindowIcon(app_icon)
 	window.show()
 	sys.exit(app.exec())
 
