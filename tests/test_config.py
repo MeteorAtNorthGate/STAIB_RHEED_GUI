@@ -109,11 +109,16 @@ class WindowConfigTests(unittest.TestCase):
         self.window.ramping_manager._timer.stop()
         self.addCleanup(self.window.deleteLater)
 
-    def test_refresh_buttons_save_separate_presets_and_apply_immediately(self):
+    @patch.object(staib_control.QMessageBox, "question", return_value=staib_control.QMessageBox.StandardButton.Save)
+    def test_refresh_buttons_save_separate_presets_and_apply_immediately(self, confirmation):
         original = self.path.read_bytes()
         self.window.energy_slider.setValue(3.45)
         self.window.filament_slider.setValue(4.56)
         self.window.refresh_idle_button.click()
+        self.assertIn("Idle", confirmation.call_args.args[1])
+        self.assertIn("ENERGY：3.45 V", confirmation.call_args.args[2])
+        self.assertIn("FILAMENT：4.56 V", confirmation.call_args.args[2])
+        self.assertEqual(confirmation.call_args.args[4], staib_control.QMessageBox.StandardButton.Cancel)
         expected = original.replace(b"ENERGY_IDLE = 2.87", b"ENERGY_IDLE = 3.45")
         expected = expected.replace(b"FILAMENT_IDLE = 4.13", b"FILAMENT_IDLE = 4.56")
         self.assertEqual(self.path.read_bytes(), expected)
@@ -121,6 +126,11 @@ class WindowConfigTests(unittest.TestCase):
         self.window.energy_slider.setValue(8.12)
         self.window.filament_slider.setValue(7.34)
         self.window.refresh_work_button.click()
+        self.assertIn("Work", confirmation.call_args.args[1])
+        self.assertIn("ENERGY：8.12 V", confirmation.call_args.args[2])
+        self.assertIn("FILAMENT：7.34 V", confirmation.call_args.args[2])
+        self.assertEqual(confirmation.call_args.args[4], staib_control.QMessageBox.StandardButton.Cancel)
+        self.assertEqual(confirmation.call_count, 2)
         expected = expected.replace(b"ENERGY_WORK = 8.62", b"ENERGY_WORK = 8.12")
         expected = expected.replace(b"FILAMENT_WORK = 7.83", b"FILAMENT_WORK = 7.34")
         self.assertEqual(self.path.read_bytes(), expected)
@@ -131,6 +141,25 @@ class WindowConfigTests(unittest.TestCase):
         self.window.work_button.click()
         self.assertEqual(self.window.energy_slider.value(), 8.12)
         self.assertEqual(self.window.filament_slider.value(), 7.34)
+
+    def test_cancelled_or_dismissed_confirmation_does_not_save_presets(self):
+        original = self.path.read_bytes()
+        original_presets = (self.config.ENERGY_IDLE, self.config.FILAMENT_IDLE,
+                            self.config.ENERGY_WORK, self.config.FILAMENT_WORK)
+        self.window.energy_slider.setValue(3.45)
+        self.window.filament_slider.setValue(4.56)
+        for answer in (staib_control.QMessageBox.StandardButton.Cancel,
+                       staib_control.QMessageBox.StandardButton.NoButton):
+            with self.subTest(answer=answer), patch.object(
+                staib_control.QMessageBox, "question", return_value=answer
+            ) as confirmation, patch.object(self.config, "save_values", wraps=self.config.save_values) as save:
+                self.window.refresh_idle_button.click()
+                self.window.refresh_work_button.click()
+                self.assertEqual(confirmation.call_count, 2)
+                save.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual((self.config.ENERGY_IDLE, self.config.FILAMENT_IDLE,
+                                  self.config.ENERGY_WORK, self.config.FILAMENT_WORK), original_presets)
 
     def test_closing_without_changes_preserves_calibration(self):
         original = self.path.read_bytes()

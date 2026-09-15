@@ -395,22 +395,25 @@ class MainWindow(QMainWindow):
 		self.comp_ctrl = ToggleControl("手动控制 / 软件控制")
 		self.comp_ctrl.stateChanged.connect(self.safe_toggle_computer_control)
 		top_layout.addWidget(self.comp_ctrl, 0, 0)
-		preset_button_layout = QHBoxLayout()
+		preset_button_layout = QGridLayout()
+		preset_button_layout.setHorizontalSpacing(15)
+		preset_button_layout.setVerticalSpacing(4)
 		self.idle_button = QPushButton("Idle")
 		self.idle_button.setMinimumWidth(75)
 		self.work_button = QPushButton("Work")
 		self.work_button.setMinimumWidth(75)
-		self.refresh_idle_button = QPushButton("刷新配置")
+		self.refresh_idle_button = QPushButton("记录 Idle 预设")
 		self.refresh_idle_button.setToolTip("将当前 ENERGY 和 FILAMENT 保存为 Idle 预设")
-		self.refresh_work_button = QPushButton("刷新配置")
+		self.refresh_work_button = QPushButton("记录 Work 预设")
 		self.refresh_work_button.setToolTip("将当前 ENERGY 和 FILAMENT 保存为 Work 预设")
+		self.refresh_idle_button.setStyleSheet("font-size: 8pt; padding: 3px 6px;")
+		self.refresh_work_button.setStyleSheet("font-size: 8pt; padding: 3px 6px;")
 		self.idle_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		self.work_button.setStyleSheet("padding: 8px; font-weight: bold;")
-		preset_button_layout.addWidget(self.idle_button)
-		preset_button_layout.addWidget(self.refresh_idle_button)
-		preset_button_layout.addSpacing(15)
-		preset_button_layout.addWidget(self.work_button)
-		preset_button_layout.addWidget(self.refresh_work_button)
+		preset_button_layout.addWidget(self.idle_button, 0, 0)
+		preset_button_layout.addWidget(self.work_button, 0, 1)
+		preset_button_layout.addWidget(self.refresh_idle_button, 1, 0)
+		preset_button_layout.addWidget(self.refresh_work_button, 1, 1)
 		top_layout.addLayout(preset_button_layout, 0, 1, Qt.AlignmentFlag.AlignCenter)
 		self.beam_blank = ToggleControl("BEAM BLANKING（遮挡 / 打开）")
 		self.beam_blank.stateChanged.connect(
@@ -553,10 +556,25 @@ class MainWindow(QMainWindow):
 		return True
 
 	def save_preset(self, section):
-		suffix = {"idle": "IDLE", "working": "WORK"}[section]
+		preset_name = {"idle": "Idle", "working": "Work"}[section]
+		suffix = preset_name.upper()
+		energy = self.energy_slider.value()
+		filament = self.filament_slider.value()
+		answer = QMessageBox.question(
+			self,
+			f"确认记录 {preset_name} 预设",
+			f"将用以下数值覆盖 {preset_name} 预设：\n\n"
+			f"ENERGY：{energy:.2f} V\n"
+			f"FILAMENT：{filament:.2f} V\n\n"
+			"是否保存？",
+			QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+			QMessageBox.StandardButton.Cancel,
+		)
+		if answer != QMessageBox.StandardButton.Save:
+			return False
 		return self.save_config_values(section, {
-			f"ENERGY_{suffix}": self.energy_slider.value(),
-			f"FILAMENT_{suffix}": self.filament_slider.value(),
+			f"ENERGY_{suffix}": energy,
+			f"FILAMENT_{suffix}": filament,
 		})
 
 	def save_calibration(self):
