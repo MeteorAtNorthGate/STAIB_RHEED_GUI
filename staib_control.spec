@@ -5,7 +5,7 @@ a = Analysis(
     ['staib_control.py'],
     pathex=[],
     binaries=[],
-    datas=[('lib/x64/USB3000.dll', 'lib/x64')],
+    datas=[('lib/x64/USB3000.dll', 'lib/x64'), ('config.ini', '.')],
     hiddenimports=['PySide6'],
     hookspath=[],
     hooksconfig={},

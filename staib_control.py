@@ -1,7 +1,10 @@
 import sys
 import time
 import math
+import configparser
 from ctypes import windll, c_int, c_char, c_float
+
+from app_config import AppConfig
 
 from PySide6.QtWidgets import (
 	QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -18,33 +21,8 @@ except ImportError:
 	print("请通过 'pip install pymodbus' 命令安装。")
 	sys.exit(1)
 
-# 尝试导入用户定义的配置文件
-try:
-	import config
-except ImportError:
-	# 创建一个虚拟的 config 模块作为后备
-	class DummyConfig:
-		ENERGY_IDLE = 5.0
-		FILAMENT_IDLE = 4.0
-		ENERGY_WORK = 6.0
-		FILAMENT_WORK = 7.0
-		GRID_CAL = 1.9
-		FOCUS_CAL = 3.95
-		X_CAL = -2.14
-		Y_CAL = -0.9
-		BEAM_ROCK = -0.56
-		ENERGY_RAMP = 0.03
-		FILAMENT_RAMP = 0.1
-		# Fallback PLC config
-		PLC_COM_PORT = 'COM3'
-		PLC_SLAVE_ID = 1
-		PLC_BAUD_RATE = 9600
-		PLC_DATA_BITS = 8
-		PLC_PARITY = 'N'
-		PLC_STOP_BITS = 1
-
-
-	config = DummyConfig()
+# 从程序目录读取配置，不依赖启动时的工作目录。
+config = AppConfig()
 
 
 # =============================================================================
@@ -316,6 +294,7 @@ class ValueSlider(QWidget):
 	def __init__(self, name: str, min_v: float, max_v: float, unit: str = "V", parent=None):
 		super().__init__(parent)
 		self.min_v, self.max_v, self.unit = min_v, max_v, unit
+		self._value = 0.0
 		self.slider_min, self.slider_max = 0, 1000
 		layout = QGridLayout(self)
 		layout.setContentsMargins(0, 5, 0, 5)
@@ -332,6 +311,7 @@ class ValueSlider(QWidget):
 		self.slider.valueChanged.connect(self._on_slider_change)
 
 	def setValue(self, value: float):
+		self._value = float(value)
 		self.slider.blockSignals(True)
 		pos = self.slider_min + ((value - self.min_v) / (self.max_v - self.min_v)) * (self.slider_max - self.slider_min)
 		self.slider.setValue(int(pos))
@@ -339,8 +319,12 @@ class ValueSlider(QWidget):
 		self.slider.blockSignals(False)
 		self.valueChanged.emit(value)
 
+	def value(self):
+		return round(self._value, 2)
+
 	def _on_slider_change(self, pos: int):
 		value = self.min_v + (pos / self.slider_max) * (self.max_v - self.min_v)
+		self._value = value
 		self.value_label.setText(f"{value:.2f} {self.unit}")
 		self.valueChanged.emit(value)
 
@@ -415,10 +399,17 @@ class MainWindow(QMainWindow):
 		self.idle_button.setMinimumWidth(75)
 		self.work_button = QPushButton("Work")
 		self.work_button.setMinimumWidth(75)
+		self.refresh_idle_button = QPushButton("刷新配置")
+		self.refresh_idle_button.setToolTip("将当前 ENERGY 和 FILAMENT 保存为 Idle 预设")
+		self.refresh_work_button = QPushButton("刷新配置")
+		self.refresh_work_button.setToolTip("将当前 ENERGY 和 FILAMENT 保存为 Work 预设")
 		self.idle_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		self.work_button.setStyleSheet("padding: 8px; font-weight: bold;")
 		preset_button_layout.addWidget(self.idle_button)
+		preset_button_layout.addWidget(self.refresh_idle_button)
+		preset_button_layout.addSpacing(15)
 		preset_button_layout.addWidget(self.work_button)
+		preset_button_layout.addWidget(self.refresh_work_button)
 		top_layout.addLayout(preset_button_layout, 0, 1, Qt.AlignmentFlag.AlignCenter)
 		self.beam_blank = ToggleControl("BEAM BLANKING（遮挡 / 打开）")
 		self.beam_blank.stateChanged.connect(
@@ -492,6 +483,8 @@ class MainWindow(QMainWindow):
 		# (此部分与上一版本完全相同)
 		self.idle_button.clicked.connect(self.set_idle_state)
 		self.work_button.clicked.connect(self.set_work_state)
+		self.refresh_idle_button.clicked.connect(lambda: self.save_preset("idle"))
+		self.refresh_work_button.clicked.connect(lambda: self.save_preset("working"))
 		self.energy_slider.valueChanged.connect(
 			lambda v: self.ramping_manager.set_target(self.controller.ENERGY, v, config.ENERGY_RAMP))
 		self.filament_slider.valueChanged.connect(
@@ -547,6 +540,32 @@ class MainWindow(QMainWindow):
 		initial_state = self.plc_controller.read_valve_state()
 		self.valve_state_display.setState(initial_state)
 		print("初始化完成。")
+
+	def save_config_values(self, section, values):
+		try:
+			config.save_values(section, values)
+		except (OSError, ValueError, configparser.Error) as e:
+			print(f"保存配置失败: {e}")
+			QMessageBox.warning(self, "保存配置失败", f"无法保存到 {config.path}。\n{e}")
+			return False
+		print(f"已保存 [{section}] 配置: {values}")
+		return True
+
+	def save_preset(self, section):
+		suffix = {"idle": "IDLE", "working": "WORK"}[section]
+		return self.save_config_values(section, {
+			f"ENERGY_{suffix}": self.energy_slider.value(),
+			f"FILAMENT_{suffix}": self.filament_slider.value(),
+		})
+
+	def save_calibration(self):
+		return self.save_config_values("calibration", {
+			"GRID_CAL": self.grid_slider.value(),
+			"FOCUS_CAL": self.focus_slider.value(),
+			"X_CAL": self.def_x_slider.value(),
+			"Y_CAL": self.def_y_slider.value(),
+			"BEAM_ROCK": self.beam_rock_slider.value(),
+		})
 
 	def set_idle_state(self):
 		if self.is_valve_busy:
@@ -702,6 +721,10 @@ class MainWindow(QMainWindow):
 		)
 
 	def closeEvent(self, event):
+		if not self.save_calibration():
+			event.ignore()
+			return
+
 		if self._is_shutting_down:
 			print("正在关闭应用程序...")
 			sys.stdout = self._original_stdout  # 恢复 stdout
