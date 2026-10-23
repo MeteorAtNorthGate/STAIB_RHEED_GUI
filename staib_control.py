@@ -2,10 +2,12 @@ import sys
 import time
 import math
 import configparser
+import re
 from ctypes import windll, c_int, c_char, c_float
 from pathlib import Path
 
 from app_config import AppConfig
+from serial.tools import list_ports
 
 from PySide6.QtWidgets import (
 	QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -51,7 +53,7 @@ class HardwareController:
 		self.device_open = False
 		self.dummy_mode = False
 		# --- 引脚定义 ---
-		self.DevIndex = c_int(0)
+		self.DevIndex = c_int(config.USB3000_DEVICE_INDEX)
 		self.GRID = c_char(1)
 		self.FOCUS = c_char(2)
 		self.BEAM_BLANKING = c_char(3)
@@ -63,7 +65,8 @@ class HardwareController:
 		self.COMPUTER_CONTROL = c_char(11)
 
 		try:
-			self.dll = windll.LoadLibrary(r'.\lib\x64\USB3000.dll')
+			dll_path = Path(__file__).resolve().parent / 'lib' / 'x64' / 'USB3000.dll'
+			self.dll = windll.LoadLibrary(str(dll_path))
 			print("成功加载 USB3000.dll")
 		except OSError as e:
 			print(f"无法加载 USB3000.dll: {e}")
@@ -71,20 +74,71 @@ class HardwareController:
 			self.dummy_mode = True
 
 	def open_device(self) -> bool:
+		if self.device_open:
+			return True
 		if self.dummy_mode:
 			self.device_open = True
 			return True
 		if self.dll:
-			if self.dll.USB3OpenDevice(self.DevIndex) == 0:
-				print("USB3 设备已成功打开。")
-				self.device_open = True
+			if self._try_open_device(self.DevIndex.value):
 				return True
-			else:
-				print("错误: 无法打开 USB3 设备。")
-				self.device_open = False
-				self.dummy_mode = True
-				return False
+			print("原 USB3 设备连接失败，正在重新枚举采集卡...")
+			try:
+				device_count = self.dll.FindUSB3DAQ()
+				if config.USB3000_SERIAL_NUMBER:
+					for index in range(max(0, device_count)):
+						if self._try_open_device(index):
+							return True
+				else:
+					# 首次连接尚无序列号时，刷新设备列表后重试原索引。
+					if 0 <= self.DevIndex.value < device_count and self._try_open_device(self.DevIndex.value):
+						return True
+			except (OSError, AttributeError) as e:
+				print(f"重新枚举 USB3 设备失败: {e}")
+			print("错误: 未能找到并打开目标 USB3 设备，将以虚拟模式运行。")
+			self.device_open = False
+			self.dummy_mode = True
 		return False
+
+	def _read_serial_number(self, index):
+		try:
+			# SDK 返回数值序列号；负值为错误代码。设备必须已经打开。
+			serial_number = self.dll.USB3ReadDevcieSN(c_int(index))
+			if serial_number >= 0:
+				return str(serial_number)
+			print(f"读取 USB3 设备 {index} 序列号失败: {serial_number}")
+		except (OSError, AttributeError) as e:
+			print(f"读取 USB3 设备 {index} 序列号失败: {e}")
+		return ""
+
+	def _try_open_device(self, index):
+		device_index = c_int(index)
+		try:
+			result = self.dll.USB3OpenDevice(device_index)
+		except (OSError, AttributeError) as e:
+			print(f"打开 USB3 设备 {index} 失败: {e}")
+			return False
+		if result != 0:
+			print(f"打开 USB3 设备 {index} 失败，错误代码: {result}")
+			return False
+		serial_number = self._read_serial_number(index)
+		if config.USB3000_SERIAL_NUMBER and serial_number != config.USB3000_SERIAL_NUMBER:
+			# 枚举索引可能变化，未确认身份的采集卡不能用于后续输出。
+			self.dll.USB3CloseDevice(device_index)
+			print(f"USB3 设备 {index} 的序列号不匹配，已关闭。")
+			return False
+		self.DevIndex = device_index
+		self.device_open = True
+		self.dummy_mode = False
+		print(f"USB3 设备已成功打开，索引: {index}，序列号: {serial_number or '未能读取'}。")
+		values = {"USB3000_DEVICE_INDEX": index}
+		if serial_number:
+			values["USB3000_SERIAL_NUMBER"] = serial_number
+		try:
+			config.save_values("usb3000", values)
+		except (OSError, ValueError, configparser.Error) as e:
+			print(f"USB3 设备已连接，但无法保存设备配置到 {config.path}: {e}")
+		return True
 
 	def close_device(self):
 		if self.device_open and not self.dummy_mode and self.dll:
@@ -110,10 +164,12 @@ class PLCController:
 		self.slave_id = config.PLC_SLAVE_ID
 		self.valve_state_addr = 0  # 对应 40001
 		self.valve_input_addr = 2  # 对应 40003
+		self.port = config.PLC_COM_PORT
 
+	def _create_client(self, port):
 		try:
-			self.client = ModbusSerialClient(
-				port=config.PLC_COM_PORT,
+			return ModbusSerialClient(
+				port=port,
 				baudrate=config.PLC_BAUD_RATE,
 				bytesize=config.PLC_DATA_BITS,
 				parity=config.PLC_PARITY,
@@ -121,30 +177,129 @@ class PLCController:
 				timeout=3
 			)
 		except Exception as e:
-			print(f"初始化 Modbus 客户端失败: {e}")
-			self.dummy_mode = True
+			print(f"初始化 Modbus 客户端失败 ({port}): {e}")
+			return None
+
+	@staticmethod
+	def _list_ports():
+		try:
+			return list(list_ports.comports())
+		except Exception as e:
+			print(f"枚举 PLC 串口失败: {e}")
+			return []
+
+	@staticmethod
+	def _port_identifiers(port_info):
+		"""串口通常没有网卡 MAC，优先使用设备暴露的 MAC 或 USB 唯一序列号。"""
+		serial_number = port_info.serial_number or ""
+		mac = ""
+		for value in (serial_number, port_info.hwid or "", port_info.description or ""):
+			match = re.search(r"(?i)(?<![0-9a-f])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-f])", value)
+			if match:
+				mac = match.group().replace("-", ":").upper()
+				break
+		if serial_number:
+			# 不包含 LOCATION，换 USB 插孔或 COM 编号后仍能匹配同一转换器。
+			hardware_id = f"SER={serial_number}"
+			if port_info.vid is not None and port_info.pid is not None:
+				hardware_id = f"VID:PID={port_info.vid:04X}:{port_info.pid:04X} {hardware_id}"
+		else:
+			hardware_id = port_info.hwid or ""
+			if hardware_id.lower() == "n/a":
+				hardware_id = ""
+		return mac, hardware_id
+
+	def _matches_saved_device(self, port_info):
+		mac, hardware_id = self._port_identifiers(port_info)
+		if config.PLC_MAC_ADDRESS and mac:
+			return mac.replace(":", "").casefold() == re.sub(r"[:-]", "", config.PLC_MAC_ADDRESS).casefold()
+		return bool(config.PLC_HARDWARE_ID and hardware_id.casefold() == config.PLC_HARDWARE_ID.casefold())
+
+	def _remember_device(self, port_info):
+		values = {"PLC_COM_PORT": self.port}
+		if port_info is not None:
+			mac, hardware_id = self._port_identifiers(port_info)
+			if mac:
+				values["PLC_MAC_ADDRESS"] = mac
+			if hardware_id:
+				values["PLC_HARDWARE_ID"] = hardware_id
+			if not mac and not hardware_id:
+				print("当前串口未提供 MAC 或硬件标识，无法按设备标识找回端口。")
+		try:
+			config.save_values("plc", values)
+		except (OSError, ValueError, configparser.Error) as e:
+			print(f"PLC 已连接，但无法保存串口配置到 {config.path}: {e}")
+
+	def _close_client(self):
+		if self.client is not None:
+			try:
+				self.client.close()
+			except Exception as e:
+				print(f"关闭 PLC 串口失败: {e}")
+		self.client = None
+		self.device_open = False
+
+	def _try_connect(self):
+		print(f"准备连接到 {self.port} (PLC从站地址: {self.slave_id})...")
+		try:
+			if self.client is not None and self.client.connect():
+				# 打开 COM 不代表 PLC 有响应；只读状态寄存器，避免误记无关串口。
+				response = self.client.read_holding_registers(address=self.valve_state_addr, count=1, device_id=self.slave_id)
+				if not response.isError() and response.registers:
+					self.device_open = True
+					self.dummy_mode = False
+					print(f"PLC 连接成功！({self.port})")
+					return True
+				print(f"串口 {self.port} 已打开，但 PLC 未返回有效状态。")
+		except Exception as e:
+			print(f"连接 PLC 失败 ({self.port}): {e}")
+		self._close_client()
+		return False
 
 	def open_device(self) -> bool:
-		if self.dummy_mode or not self.client:
+		if self.device_open:
+			return True
+		if self.dummy_mode:
 			print("--- PLC 将以虚拟模式运行 ---")
 			self.dummy_mode = True
 			self.device_open = True
 			return True
 
-		print(f"准备连接到 {config.PLC_COM_PORT} (PLC从站地址: {self.slave_id})...")
-		if self.client.connect():
-			print("PLC 连接成功！")
-			self.device_open = True
-			return True
-		else:
-			print(f"错误: 无法打开串口 {config.PLC_COM_PORT}。")
-			self.dummy_mode = True
-			self.device_open = False
-			return False
+		ports = None
+		self.client = self._create_client(self.port)
+		if self._try_connect():
+			ports = self._list_ports()
+			port_info = next((info for info in ports if info.device.casefold() == self.port.casefold()), None)
+			has_saved_id = bool(config.PLC_MAC_ADDRESS or config.PLC_HARDWARE_ID)
+			has_current_id = port_info is not None and any(self._port_identifiers(port_info))
+			if not has_current_id or not has_saved_id or self._matches_saved_device(port_info):
+				self._remember_device(port_info)
+				return True
+			print(f"串口 {self.port} 的设备标识与已保存的 PLC 不符，继续查找原设备。")
+			self._close_client()
+
+		print("原 PLC 串口连接失败，正在按已保存的设备标识查找串口...")
+		if ports is None:
+			ports = self._list_ports()
+		attempted_ports = {self.port.casefold()}
+		for port_info in ports:
+			if port_info.device.casefold() in attempted_ports or not self._matches_saved_device(port_info):
+				continue
+			self.port = port_info.device
+			attempted_ports.add(self.port.casefold())
+			self.client = self._create_client(self.port)
+			if self._try_connect():
+				self._remember_device(port_info)
+				return True
+
+		print("未能连接到目标 PLC，阀门控制将以虚拟模式运行。")
+		self.dummy_mode = True
+		self.device_open = False
+		return False
 
 	def close_device(self):
 		if self.device_open and not self.dummy_mode and self.client:
-			self.client.close()
+			self._close_client()
 			print("PLC 连接已关闭。")
 		self.device_open = False
 

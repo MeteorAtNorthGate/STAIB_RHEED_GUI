@@ -75,6 +75,40 @@ class ConfigFileTests(unittest.TestCase):
         self.assertEqual(self.config.ENERGY_IDLE, 2.87)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_legacy_config_gains_usb_device_settings_without_changing_existing_bytes(self):
+        text = self.path.read_text(encoding="utf-8")
+        start = text.index("[usb3000]")
+        end = text.index("#RS485 Gate Valve PLC Settings", start)
+        original = b"\xef\xbb\xbf" + (text[:start] + text[end:]).replace("\n", "\r\n").rstrip().encode("utf-8")
+        self.path.write_bytes(original)
+        config = AppConfig(self.path)
+        self.assertEqual(config.USB3000_DEVICE_INDEX, 0)
+        self.assertEqual(config.USB3000_SERIAL_NUMBER, "")
+        config.save_values("usb3000", dict(USB3000_DEVICE_INDEX=2, USB3000_SERIAL_NUMBER="12345678"))
+        expected = original + b"\r\n\r\n[usb3000]\r\nUSB3000_DEVICE_INDEX = 2\r\nUSB3000_SERIAL_NUMBER = 12345678\r\n"
+        self.assertEqual(self.path.read_bytes(), expected)
+        reloaded = AppConfig(self.path)
+        self.assertEqual(reloaded.USB3000_DEVICE_INDEX, 2)
+        self.assertEqual(reloaded.USB3000_SERIAL_NUMBER, "12345678")
+
+    def test_partial_usb_config_inserts_missing_key_in_existing_section(self):
+        original = self.path.read_bytes().replace(b"USB3000_SERIAL_NUMBER =\n", b"").replace(
+            b"USB3000_SERIAL_NUMBER =\r\n", b""
+        )
+        self.path.write_bytes(original)
+        config = AppConfig(self.path)
+        config.save_values("usb3000", dict(USB3000_DEVICE_INDEX=1, USB3000_SERIAL_NUMBER="12345678"))
+        reloaded = AppConfig(self.path)
+        self.assertEqual(reloaded.USB3000_DEVICE_INDEX, 1)
+        self.assertEqual(reloaded.USB3000_SERIAL_NUMBER, "12345678")
+        self.assertEqual(reloaded.PLC_COM_PORT, "COM3")
+        self.assertEqual(self.path.read_bytes().count(b"[usb3000]"), 1)
+
+    def test_missing_required_setting_is_still_reported(self):
+        self.path.write_bytes(self.path.read_bytes().replace(b"ENERGY_IDLE = 2.87 #10kV", b""))
+        with self.assertRaises(staib_control.configparser.NoOptionError):
+            self.config.save_values("idle", dict(ENERGY_IDLE=3.45))
+
     def test_packaged_app_uses_persistent_config_beside_executable(self):
         self.path.unlink()
         with patch.object(sys, "frozen", True, create=True), patch.object(
@@ -100,6 +134,8 @@ class WindowConfigTests(unittest.TestCase):
         # 禁止加载真实设备 DLL 或创建串口客户端。
         self.enterContext(patch.object(staib_control.windll, "LoadLibrary", side_effect=OSError("test")))
         self.enterContext(patch.object(staib_control, "ModbusSerialClient", return_value=None))
+        self.enterContext(patch.object(staib_control.list_ports, "comports", return_value=[]))
+        self.enterContext(patch.object(staib_control.QMessageBox, "warning"))
         self.enterContext(patch.object(sys, "stdout", io.StringIO()))
         self.enterContext(patch.object(
             staib_control.MainWindow, "setup_logging",

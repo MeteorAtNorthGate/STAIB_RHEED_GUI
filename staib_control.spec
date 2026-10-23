@@ -1,14 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+from shutil import copy2
 
+project_dir = Path(SPECPATH)
 
 a = Analysis(
-    ['staib_control.py'],
+    [str(project_dir / 'staib_control.py')],
     pathex=[],
-    binaries=[],
+    binaries=[(str(project_dir / 'lib/x64/USB3000.dll'), 'lib/x64')],
     datas=[
-        ('lib/x64/USB3000.dll', 'lib/x64'),
-        ('config.ini', '.'),
-        ('staib_controller.ico', '.'),
+        (str(project_dir / 'config.ini'), '.'),
+        (str(project_dir / 'staib_controller.ico'), '.'),
     ],
     hiddenimports=['PySide6'],
     hookspath=[],
@@ -36,7 +38,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['staib_controller.ico'],
+    icon=[str(project_dir / 'staib_controller.ico')],
 )
 coll = COLLECT(
     exe,
@@ -47,3 +49,6 @@ coll = COLLECT(
     upx_exclude=[],
     name='staib_control',
 )
+
+# Ship the editable config beside the executable as well as the bundled template.
+copy2(project_dir / 'config.ini', Path(coll.name) / 'config.ini')
